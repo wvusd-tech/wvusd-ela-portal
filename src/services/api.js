@@ -172,3 +172,64 @@ export async function postTeacherComment(idToken, { studentId, context, tags, co
 
   return data.comment;
 }
+
+async function sendCommentPost(payload) {
+  assertConfigured();
+  const response = await fetch(APPS_SCRIPT_URL, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8'
+    },
+    body: JSON.stringify(payload)
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    throw makeForbiddenError(`Access Denied (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok) {
+    throw new Error(`Server returned HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+
+  if (!data || data.status === 'Forbidden' || data.status === 403 || data.code === 403) {
+    throw makeForbiddenError(data?.message || data?.error || 'Access Denied: Unauthorized request.');
+  }
+
+  if (data.status !== 'ok') {
+    throw new Error(data.message || data.error || 'Comment request failed.');
+  }
+
+  return data;
+}
+
+export async function updateTeacherComment(idToken, { commentId, tags, commentText }) {
+  if (typeof idToken !== 'string' || idToken.trim().length <= 40) {
+    throw makeForbiddenError('Valid Google Sign-In session is required to edit comments.');
+  }
+  const data = await sendCommentPost({
+    action: 'update',
+    idToken: idToken.trim(),
+    token: APP_SECRET_TOKEN,
+    commentId,
+    tags,
+    commentText
+  });
+  if (!data.comment) throw new Error('Failed to update teacher comment.');
+  return data.comment;
+}
+
+export async function deleteTeacherComment(idToken, { commentId }) {
+  if (typeof idToken !== 'string' || idToken.trim().length <= 40) {
+    throw makeForbiddenError('Valid Google Sign-In session is required to delete comments.');
+  }
+  const data = await sendCommentPost({
+    action: 'delete',
+    idToken: idToken.trim(),
+    token: APP_SECRET_TOKEN,
+    commentId
+  });
+  return data.deletedCommentId || commentId;
+}

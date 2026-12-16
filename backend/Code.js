@@ -677,13 +677,84 @@ function doGet(e) {
 }
 
 // ==========================================
-// 3. WRITE ENDPOINT (doPost - Add Comment)
+// 3. WRITE ENDPOINT (doPost - Create / Update / Delete Comment)
 // ==========================================
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     const body = JSON.parse(e.postData.contents);
     const user = verifyRequest_(body.idToken, body.token);
+    const action = String(body.action || 'create').trim().toLowerCase();
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const meta = getMetaData_(ss);
+    const rosterRows = meta.rosterRows || [];
+    const isAdmin = rosterRows.some(r =>
+      String(r[11] || '').toLowerCase().trim() === user.email ||
+      String(r[17] || '').toLowerCase().trim() === user.email
+    );
+
+    if (action === 'update' || action === 'delete') {
+      const targetCommentId = String(body.commentId || '').trim();
+      if (!targetCommentId) {
+        throw new Error('400: commentId is required.');
+      }
+
+      lock.waitLock(10000);
+      const commentSheet = ss.getSheetByName('TEACHER COMMENTS') || ss.getSheetByName('TEACHER_COMMENTS');
+      if (!commentSheet) {
+        throw new Error('TEACHER COMMENTS sheet not found.');
+      }
+      const rows = commentSheet.getDataRange().getValues();
+      let foundRowIdx = -1;
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0] || '').trim() === targetCommentId) {
+          foundRowIdx = i;
+          break;
+        }
+      }
+      if (foundRowIdx === -1) {
+        return jsonResponse_({ status: 'error', message: 'Comment not found.' });
+      }
+
+      const row = rows[foundRowIdx];
+      const rowEmail = String(row[4] || '').toLowerCase().trim();
+      if (!isAdmin && rowEmail !== user.email) {
+        return jsonResponse_({ status: 'error', code: 403, message: 'You can only modify your own comments.' });
+      }
+
+      if (action === 'delete') {
+        commentSheet.deleteRow(foundRowIdx + 1);
+        return jsonResponse_({
+          status: 'ok',
+          deletedCommentId: targetCommentId
+        });
+      }
+
+      const newCommentText = String(body.commentText || '').trim();
+      if (!newCommentText) {
+        throw new Error('400: commentText is required.');
+      }
+      const newTags = Array.isArray(body.tags) ? body.tags.join(', ') : String(body.tags || '').trim();
+
+      commentSheet.getRange(foundRowIdx + 1, 8).setValue(newTags);
+      commentSheet.getRange(foundRowIdx + 1, 9).setValue(newCommentText);
+
+      return jsonResponse_({
+        status: 'ok',
+        comment: {
+          commentId: targetCommentId,
+          studentId: String(row[1] || '').trim(),
+          timestamp: row[2] instanceof Date ? row[2].toISOString() : String(row[2] || '').trim(),
+          schoolYear: String(row[3] || '').trim(),
+          teacherEmail: rowEmail,
+          teacherName: String(row[5] || '').trim(),
+          context: String(row[6] || '').trim(),
+          tags: newTags ? newTags.split(',').map(t => t.trim()).filter(Boolean) : [],
+          commentText: newCommentText
+        }
+      });
+    }
 
     const studentId = String(body.studentId || '').trim();
     const commentText = String(body.commentText || '').trim();
@@ -693,14 +764,6 @@ function doPost(e) {
     if (!studentId || !commentText) {
       throw new Error('400: studentId and commentText are required.');
     }
-
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const meta = getMetaData_(ss);
-    const rosterRows = meta.rosterRows || [];
-    const isAdmin = rosterRows.some(r =>
-      String(r[11] || '').toLowerCase().trim() === user.email ||
-      String(r[17] || '').toLowerCase().trim() === user.email
-    );
 
     let isAssignedTeacher = false;
     if (!isAdmin) {
